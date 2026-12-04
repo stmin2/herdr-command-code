@@ -55,11 +55,13 @@ prints why. Report that warning verbatim; do not continue.
 Equivalent one-liner if the user prefers the package installer (no clone needed):
 
 ```bash
-cmd mods add stmin2/herdr-command-code
+cmd mods add -g stmin2/herdr-command-code
 ```
 
-Use **either** the install script **or** `cmd mods add`, not both — two installed copies of
-the same mod collide and one is skipped with a warning.
+`-g` is required so the source is recorded at user scope; without a project root, `cmd mods
+add` refuses to record a project-scoped package. Use **either** the install script **or**
+`cmd mods add`, not both — two installed copies of the same mod collide
+(`duplicate mod name`) and only one loads.
 
 ## Step 2 — verify without touching a live pane
 

@@ -33,10 +33,12 @@ The script copies the mod to `~/.commandcode/mods/` (user scope, loads in every 
 and prints `cmd mods list`. Alternatively, install straight from the repo without cloning:
 
 ```bash
-cmd mods add stmin2/herdr-command-code
+cmd mods add -g stmin2/herdr-command-code
 ```
 
-Use **either** method, not both — two copies of the same mod collide and one is skipped.
+`-g` installs at user scope so it loads in every project; without it, `cmd` requires a
+project root to record the source. Use **either** the script **or** `cmd mods add`, not
+both — two copies of the same mod collide (`duplicate mod name`) and only one loads.
 
 Then start `cmd` **inside a Herdr pane** and, from another pane, confirm it:
 
@@ -100,7 +102,7 @@ Herdr) reports a real state and checks that Herdr lists `command-code`.
 bash scripts/uninstall.sh
 ```
 
-or `cmd mods remove herdr-command-code` if you installed through `cmd mods add`.
+or `cmd mods remove stmin2/herdr-command-code` if you installed through `cmd mods add`.
 
 ## Layout
 
