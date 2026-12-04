@@ -1,0 +1,12 @@
+{
+  "name": "herdr-command-code",
+  "version": "1.0.0",
+  "description": "Report Command Code agent state and resume command to Herdr panes.",
+  "keywords": ["cmd-mod", "cmd-mod-hook", "herdr", "command-code"],
+  "license": "MIT",
+  "repository": "https://github.com/stmin2/herdr-command-code",
+  "files": ["src/herdr-agent-state.ts"],
+  "commandcode": {
+    "mods": ["./src/herdr-agent-state.ts"]
+  }
+}
