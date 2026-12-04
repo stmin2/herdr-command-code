@@ -1,124 +1,125 @@
 # herdr-command-code
 
-Herdr integration for **Command Code**. It makes a Command Code session a first-class
-citizen inside a [Herdr](https://herdr.dev) pane: the sidebar shows the agent name and
-live `idle` / `working` / `blocked` state, Herdr notifies you when a turn finishes or a
-permission prompt is waiting, `herdr agent wait` / `herdr agent prompt` can automate
-against it, and the exact session is resumed after a Herdr server restart.
+First-class **Herdr** integration for **Command Code** (`cmd`), combining:
 
-It is one TypeScript **mod** (`src/herdr-agent-state.ts`) that reports to Herdr through
-its public socket API. There is no fork of Command Code and no patch to Herdr.
+- **In-process TypeScript Mod** (`src/herdr-agent-state.ts`) — zero polling, zero shell-hook spawn overhead, exact lifecycle transitions (`idle` / `working` / `blocked` / `release-agent`), full UI metadata (`--display-agent`, `--title`, `--token model=...`, `--token context=...%`, `--token mode=...`), hot-reload safety, and exact session restore (`cmd --resume <session-id>`).
+- **Herdr Plugin packaging** (`herdr-plugin.toml`) — native launcher panes (`task`, `resume-last`, `resume-named`), keybindings, one-command `setup` / `uninstall`, `notify` toast action, and fallback `agent-detection/cmd.toml` rules.
 
-## Why a mod
+There is no fork of Command Code and no patch to Herdr.
 
-Herdr detects agents it has built-in integrations for. Command Code is not one of them, so
-Herdr has no way to know a Command Code process is in a pane — unless the process reports
-itself. Herdr documents exactly that for third-party agents
-([Add Herdr support to your agent](https://github.com/herdrdev/herdr/blob/main/docs/next/website/src/content/docs/add-herdr-support.mdx)),
-and Command Code exposes the lifecycle hooks needed to do it through a
-[mod](https://commandcode.ai/docs/mods). This repo connects the two.
+## Requirements
+
+- Command Code `1.90+` (verified on `1.94.0`)
+- Herdr `0.9.2+` (`0.9.5+` recommended)
 
 ## Install
 
-Requires Command Code (1.90+) and Herdr (0.9.2+; 0.9.5+ recommended). Verified on
-Command Code `1.94.0` and Herdr `0.9.5`.
+### Option A: Herdr Plugin + Mod (Recommended)
+
+Gives you both the in-process Mod and Herdr launcher panes / actions / fallback detection rules:
 
 ```bash
-git clone https://github.com/stmin2/herdr-command-code.git
-cd herdr-command-code
-bash scripts/install.sh
+# From a local clone
+herdr plugin link /path/to/herdr-command-code
+herdr plugin action invoke commandcode.integration.setup
 ```
 
-The script copies the mod to `~/.commandcode/mods/` (user scope, loads in every project)
-and prints `cmd mods list`. Alternatively, install straight from the repo without cloning:
+The `setup` action copies `src/herdr-agent-state.ts` into `~/.commandcode/mods/` and seeds `config/agent-detection/cmd.toml` into Herdr's plugin config directory.
+
+### Option B: Standalone Mod only
+
+If you only want status/metadata reporting without Herdr plugin panes:
 
 ```bash
 cmd mods add -g stmin2/herdr-command-code
 ```
 
-`-g` installs at user scope so it loads in every project; without it, `cmd` requires a
-project root to record the source. Use **either** the script **or** `cmd mods add`, not
-both — two copies of the same mod collide (`duplicate mod name`) and only one loads.
-
-Then start `cmd` **inside a Herdr pane** and, from another pane, confirm it:
+or from a local clone:
 
 ```bash
-herdr agent list        # expect "agent":"command-code"
+bash scripts/install.sh
 ```
 
-## What it reports
+> Use **either** the Herdr plugin `setup` / `scripts/install.sh` **or** `cmd mods add -g`, not both — installing two copies triggers a `duplicate mod name` collision.
 
-| Moment | Herdr state | Notes |
+## Plugin Panes & Keybindings
+
+Open Command Code panes directly from Herdr:
+
+```bash
+herdr plugin pane open --plugin commandcode.integration --entrypoint task
+herdr plugin pane open --plugin commandcode.integration --entrypoint resume-last
+herdr plugin pane open --plugin commandcode.integration --entrypoint resume-named
+```
+
+Send a Herdr toast notification:
+
+```bash
+herdr plugin action invoke commandcode.integration.notify "Build done" "workspace"
+```
+
+Example keybinding in `~/.config/herdr/config.toml`:
+
+```toml
+[[keys.command]]
+key = "prefix+c"
+type = "plugin_pane"
+command = "commandcode.integration.task"
+description = "Command Code: new task"
+```
+
+## What the Mod Reports
+
+| Command Code Event / Hook | Herdr Call | Notes |
 |---|---|---|
-| session starts | `idle` | ready for input |
-| a turn begins | `working` | model is running |
-| a permission prompt opens | `blocked` | the mod reports it but never answers it — you decide |
-| a turn ends | `idle` | ready again |
-| session ends | `release-agent` | clears the pane immediately |
+| `onSessionStart` | `report-agent idle` + `report-metadata` | Skips `idle` reset on hot `reload` |
+| `run_start` | `report-agent working` + `report-metadata` | Attaches `--agent-session-id <id> -- cmd --resume <id>` |
+| `turn_start`, `tool_running` (normal) | `report-agent working` | `edit_file`/`write_file` do not false-positive in `--accept-edits` |
+| `onPermissionRequest` | `report-agent blocked --message ...` | Reports only when a human decision is actually requested |
+| `tool_running` (interactive tools) | `report-agent blocked --message ...` | `AskUserQuestion`, `EnterPlanMode`, `ExitPlanMode` |
+| `tool_completed` / `tool_errored` | `report-agent working` | Clears `blocked` after interactive tool answers |
+| `session_titled`, `model_request_start/end`, `turn_end`, `permission_mode_changed` | `report-metadata` | Syncs `--display-agent`, `--title`, `--token model/context/mode` |
+| `run_end`, `run_error`, `interrupted` | `report-agent idle` + `report-metadata` | Turn settled |
+| `onSessionEnd` | `release-agent` | Skipped when `reason === 'reload'` |
 
-Alongside state it sends `cmd --resume <session-id>`, so Herdr restores the same session
-after a server restart. Every report is fire-and-forget with a 500 ms timeout, is skipped
-when the state did not change, and does nothing at all outside Herdr (`HERDR_ENV` unset).
-
-## How it works
-
-Herdr injects `HERDR_ENV=1`, `HERDR_BIN_PATH`, and `HERDR_PANE_ID` into every process it
-starts. The mod reads those and, on each state change, runs:
-
-```bash
-herdr pane report-agent "$HERDR_PANE_ID" \
-  --source commandcode --agent command-code \
-  --state working --seq <monotonic> \
-  --agent-session-id <id> -- cmd --resume <id>
-```
-
-`--seq` increases on every report so Herdr can drop stale or out-of-order updates. On exit
-the mod calls `herdr pane release-agent` to clear the pane right away instead of waiting for
-Herdr's idle-shell fallback.
-
-Command Code hooks map onto Herdr states like this:
-
-| Command Code (mod) | Herdr |
-|---|---|
-| `onSessionStart` | `idle` |
-| `run_start`, `turn_start`, `tool_running` | `working` |
-| `onPermissionRequest` | `blocked` |
-| `run_end`, `run_error`, `interrupted` | `idle` |
-| `onSessionEnd` | `release-agent` |
+All state is stored in `cmd.state` so monotonic `--seq` counters and `sessionId` survive Mod hot reloads. Outside Herdr (`HERDR_ENV` unset), the Mod is a complete no-op.
 
 ## Verify
 
 ```bash
+# Fast offline unit + plugin script tests
+bash scripts/test.sh
+
+# Full verification (offline tests + real headless `cmd` run + live pane check)
 bash scripts/verify.sh
 ```
-
-This loads the mod headlessly against a fake `herdr` binary and asserts it emits
-`working -> idle -> release` without touching a live pane, then (only when run inside
-Herdr) reports a real state and checks that Herdr lists `command-code`.
 
 ## Uninstall
 
 ```bash
-bash scripts/uninstall.sh
-```
+# If installed via Herdr plugin
+herdr plugin action invoke commandcode.integration.uninstall
+herdr plugin unlink commandcode.integration
 
-or `cmd mods remove stmin2/herdr-command-code` if you installed through `cmd mods add`.
+# Or standalone
+sh scripts/uninstall.sh
+```
 
 ## Layout
 
+```text
+herdr-plugin.toml               Herdr plugin manifest (panes + actions)
+src/herdr-agent-state.ts        In-process Command Code Mod
+config/agent-detection/cmd.toml Fallback Herdr agent-detection rules
+scripts/common.sh               Shared POSIX helpers (mod copy + detection seed)
+scripts/launch.sh               Plugin pane entrypoint (task / resume-last / resume-named)
+scripts/setup.sh                Plugin setup action
+scripts/notify.sh               Plugin notify action
+scripts/install.sh              Standalone Mod installer
+scripts/uninstall.sh            Uninstaller (Mod + detection rules)
+scripts/test.sh                 Fast offline unit & plugin script tests
+scripts/verify.sh               End-to-end verification (includes headless `cmd`)
 ```
-src/herdr-agent-state.ts   the mod
-scripts/install.sh         copy the mod into ~/.commandcode/mods
-scripts/uninstall.sh       remove it
-scripts/verify.sh          end-to-end self-check
-AGENTS.md                  step-by-step instructions for an AI agent
-```
-
-## For AI agents
-
-`AGENTS.md` is written to be read and executed by a coding agent that is handed only this
-repository's URL: preconditions, install, verification, a live-pane check, and done
-criteria.
 
 ## License
 

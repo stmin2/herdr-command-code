@@ -1,0 +1,41 @@
+# Fallback agent-detection rules for Command Code (`cmd`).
+# Primary lifecycle reporting is handled in-process by the Command Code Mod
+# (`src/herdr-agent-state.ts`) via `herdr pane report-agent` / `release-agent`.
+# These rules serve as a fallback before the Mod binds or after an abnormal exit.
+
+id = "command-code"
+version = "2026.12.04.1"
+min_engine_version = 1
+updated_at = "2026-12-04T00:00:00Z"
+aliases = ["cmd", "commandcode", "herdr:command-code"]
+
+[[rules]]
+id = "shell_permission_prompt"
+state = "blocked"
+priority = 300
+region = "whole_recent"
+visible_blocker = true
+contains = ["Execute Shell Command", "Command Code needs to execute"]
+
+[[rules]]
+id = "plan_or_act_mode_prompt"
+state = "blocked"
+priority = 290
+region = "whole_recent"
+visible_blocker = true
+any = [
+  { contains = ["Enter plan mode for read-only exploration and planning?"] },
+  { contains = ["Enter act mode for"] },
+  { contains = ["REVIEW", "Approve ctrl+a"] },
+]
+
+[[rules]]
+id = "interrupt_hint_working"
+state = "working"
+priority = 110
+region = "whole_recent"
+visible_working = true
+any = [
+  { contains = ["esc to interrupt"] },
+  { contains = ["ctrl+c to interrupt"] },
+]

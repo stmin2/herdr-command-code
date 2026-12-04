@@ -1,0 +1,50 @@
+id = "commandcode.integration"
+name = "Command Code"
+version = "0.2.0"
+min_herdr_version = "0.9.2"
+description = "First-class Command Code (cmd) integration for Herdr: in-process Mod lifecycle reporting, metadata sync, session resume, and launcher panes."
+platforms = ["linux", "macos", "windows"]
+
+# Interactive Command Code sessions run as plugin PANE entrypoints so `cmd`
+# receives a real TTY. Bind these in ~/.config/herdr/config.toml, e.g.:
+#   [[keys.command]]
+#   key = "prefix+c"
+#   type = "plugin_pane"
+#   command = "commandcode.integration.task"
+#   description = "Command Code: new task"
+
+[[panes]]
+id = "task"
+title = "Command Code"
+placement = "split"
+command = ["sh", "scripts/launch.sh", "task"]
+
+[[panes]]
+id = "resume-last"
+title = "Command Code (last session)"
+placement = "split"
+command = ["sh", "scripts/launch.sh", "resume-last"]
+
+[[panes]]
+id = "resume-named"
+title = "Command Code (named session)"
+placement = "split"
+command = ["sh", "scripts/launch.sh", "resume-named"]
+
+[[actions]]
+id = "setup"
+title = "Command Code: install Herdr Mod and detection rules"
+contexts = ["workspace"]
+command = ["sh", "scripts/setup.sh"]
+
+[[actions]]
+id = "uninstall"
+title = "Command Code: remove Herdr Mod"
+contexts = ["workspace"]
+command = ["sh", "scripts/uninstall.sh"]
+
+[[actions]]
+id = "notify"
+title = "Command Code: send Herdr notification"
+contexts = ["workspace", "pane"]
+command = ["sh", "scripts/notify.sh"]
