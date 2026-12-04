@@ -17,34 +17,34 @@ platforms = ["linux", "macos", "windows"]
 id = "task"
 title = "Command Code"
 placement = "split"
-command = ["sh", "scripts/launch.sh", "task"]
+command = ["sh", "-c", "exec \"$HERDR_PLUGIN_ROOT/scripts/launch.sh\" task"]
 
 [[panes]]
 id = "resume-last"
 title = "Command Code (last session)"
 placement = "split"
-command = ["sh", "scripts/launch.sh", "resume-last"]
+command = ["sh", "-c", "exec \"$HERDR_PLUGIN_ROOT/scripts/launch.sh\" resume-last"]
 
 [[panes]]
 id = "resume-named"
 title = "Command Code (named session)"
 placement = "split"
-command = ["sh", "scripts/launch.sh", "resume-named"]
+command = ["sh", "-c", "exec \"$HERDR_PLUGIN_ROOT/scripts/launch.sh\" resume-named"]
 
 [[actions]]
 id = "setup"
 title = "Command Code: install Herdr Mod and detection rules"
 contexts = ["workspace"]
-command = ["sh", "scripts/setup.sh"]
+command = ["sh", "-c", "exec \"$HERDR_PLUGIN_ROOT/scripts/setup.sh\""]
 
 [[actions]]
 id = "uninstall"
 title = "Command Code: remove Herdr Mod"
 contexts = ["workspace"]
-command = ["sh", "scripts/uninstall.sh"]
+command = ["sh", "-c", "exec \"$HERDR_PLUGIN_ROOT/scripts/uninstall.sh\""]
 
 [[actions]]
 id = "notify"
 title = "Command Code: send Herdr notification"
 contexts = ["workspace", "pane"]
-command = ["sh", "scripts/notify.sh"]
+command = ["sh", "-c", "exec \"$HERDR_PLUGIN_ROOT/scripts/notify.sh\" \"$@\"", "_"]

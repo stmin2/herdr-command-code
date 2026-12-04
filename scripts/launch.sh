@@ -11,6 +11,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 mode="${1:-task}"
 name="${2:-}"
 
+ensure_cmd_path
 ensure_agent_detection
 install_mod
 

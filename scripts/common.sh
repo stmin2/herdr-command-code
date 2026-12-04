@@ -20,6 +20,40 @@ in_herdr() {
   [ "${HERDR_ENV:-}" = "1" ]
 }
 
+# Non-interactive Herdr plugin shells often lack PATH entries added by
+# interactive shell rc files (fnm, nvm, volta, mise, homebrew, npm-global).
+ensure_cmd_path() {
+  if command -v cmd >/dev/null 2>&1; then
+    return 0
+  fi
+  for candidate in \
+    "$HOME/.local/share/fnm/aliases/default/bin" \
+    "$HOME/.fnm/aliases/default/bin" \
+    "$HOME/.volta/bin" \
+    "$HOME/.local/share/mise/shims" \
+    "$HOME/.asdf/shims" \
+    "$HOME/.npm-global/bin" \
+    "$HOME/.local/bin" \
+    "/opt/homebrew/bin" \
+    "/usr/local/bin"; do
+    if [ -x "${candidate}/cmd" ]; then
+      PATH="${candidate}:${PATH}"
+      export PATH
+      return 0
+    fi
+  done
+  # Fallback: scan fnm / nvm installed node versions
+  for candidate in \
+    "$HOME"/.local/share/fnm/node-versions/*/installation/bin \
+    "$HOME"/.nvm/versions/node/*/bin; do
+    if [ -x "${candidate}/cmd" ]; then
+      PATH="${candidate}:${PATH}"
+      export PATH
+      return 0
+    fi
+  done
+}
+
 # Copy the TypeScript Mod into Command Code's user-scope mods dir if missing
 # or outdated. Copying (instead of symlinking) stays safe on Windows and when
 # the plugin directory is moved or uninstalled.
