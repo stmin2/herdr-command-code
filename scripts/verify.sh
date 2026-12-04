@@ -34,7 +34,7 @@ chmod +x "$FAKE"
 
 printf '\n2/3 loading the mod headlessly (fake herdr)...\n'
 : >"$LOG"
-FAKE_LOG="$LOG" HERDR_ENV=1 HERDR_BIN_PATH="$FAKE" HERDR_PANE_ID=w9:p9 \
+FAKE_LOG="$LOG" HERDR_ENV=1 HERDR_BIN_PATH="$FAKE" HERDR_SOCKET_PATH="" HERDR_PANE_ID=w9:p9 \
 	timeout 180 cmd -p "Reply with the single word: ok" --mod "$MOD" >/dev/null 2>&1 \
 	|| fail "headless cmd run failed"
 

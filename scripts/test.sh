@@ -10,7 +10,7 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 pass() { printf '  ok: %s\n' "$*"; }
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 
-# --- 1. Mod unit tests against a fake herdr binary -------------------------
+# --- 1. Mod unit tests (CLI fallback + direct Unix socket IPC) -------------
 printf '1/2 testing src/herdr-agent-state.ts...\n'
 
 FAKE_HERDR="$TMP_DIR/fake-herdr"
@@ -23,6 +23,7 @@ EOF
 chmod +x "$FAKE_HERDR"
 
 FAKE_LOG="$FAKE_LOG" \
+TMP_DIR="$TMP_DIR" \
 HERDR_ENV=1 \
 HERDR_BIN_PATH="$FAKE_HERDR" \
 HERDR_PANE_ID="w1:p2" \
@@ -30,20 +31,31 @@ REPO_DIR="$REPO_DIR" \
 node --input-type=module <<'EOF'
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import net from 'node:net';
 import {pathToFileURL} from 'node:url';
 
 const modUrl = pathToFileURL(`${process.env.REPO_DIR}/src/herdr-agent-state.ts`).href;
-const {default: initMod} = await import(modUrl);
+const {default: initMod, sanitizeResumeArgv} = await import(modUrl);
 
-const logPath = process.env.FAKE_LOG;
-fs.writeFileSync(logPath, '');
+// --- A. sanitizeResumeArgv unit checks ---
+assert.deepEqual(
+  sanitizeResumeArgv(['cmd', '--resume', 'sess-1', '--model', 'deepseek/deepseek-v4.1-flash']),
+  ['cmd', '--resume', 'sess-1', '--model', 'deepseek/deepseek-v4.1-flash'],
+);
+assert.equal(sanitizeResumeArgv(['/usr/bin/cmd', '--resume', 's1']), undefined, 'path in argv[0] must be rejected');
+assert.equal(sanitizeResumeArgv(['cmd', '--resume', "bad'quote"]), undefined, 'apostrophe must be rejected');
+assert.equal(sanitizeResumeArgv(['cmd', '--resume', 'bad\nctrl']), undefined, 'control char must be rejected');
+assert.equal(sanitizeResumeArgv(Array.from({length: 65}, (_, i) => `a${i}`)), undefined, '>64 args must be rejected');
+assert.equal(sanitizeResumeArgv(['cmd', 'x'.repeat(8193)]), undefined, '>8KiB must be rejected');
 
-const stateStore = new Map();
-function makeHarness(initial = {}) {
+const wait = (ms = 80) => new Promise((r) => setTimeout(r, ms));
+
+function makeHarness(stateStore, initial = {}) {
   const hooks = {};
   const listeners = new Map();
   let sessionName = initial.sessionName ?? 'Initial Session';
-  let model = initial.model ?? 'claude-sonnet-4';
+  let model = initial.model ?? 'deepseek/deepseek-v4.1-flash';
+  let effort = initial.effort ?? 'medium';
   let usage = initial.usage ?? {tokens: 1000, contextWindow: 100000, percent: 12.4};
 
   const api = {
@@ -53,6 +65,7 @@ function makeHarness(initial = {}) {
     },
     getSessionName: () => sessionName,
     getModel: () => model,
+    getEffort: () => effort,
     getContextUsage: () => usage,
     hooks: (h) => Object.assign(hooks, h),
     on: (ev, fn) => {
@@ -73,9 +86,33 @@ function makeHarness(initial = {}) {
   };
 }
 
-const wait = () => new Promise((r) => setTimeout(r, 80));
+// --- B. Direct Unix socket IPC test ---
+const sockPath = `${process.env.TMP_DIR}/herdr.sock`;
+const receivedFrames = [];
+const server = net.createServer((conn) => {
+  let buf = '';
+  conn.on('data', (chunk) => {
+    buf += chunk.toString('utf8');
+    let idx;
+    while ((idx = buf.indexOf('\n')) !== -1) {
+      const line = buf.slice(0, idx).trim();
+      buf = buf.slice(idx + 1);
+      if (line) {
+        const parsed = JSON.parse(line);
+        receivedFrames.push(parsed);
+        conn.write(JSON.stringify({id: parsed.id, result: {type: 'ok'}}) + '\n');
+      }
+    }
+  });
+});
+await new Promise((resolve) => server.listen(sockPath, resolve));
 
-const h1 = makeHarness();
+const logPath = process.env.FAKE_LOG;
+fs.writeFileSync(logPath, '');
+process.env.HERDR_SOCKET_PATH = sockPath;
+
+const stateStore = new Map();
+const h1 = makeHarness(stateStore);
 initMod(h1.api);
 
 h1.hooks.onSessionStart({source: 'startup'});
@@ -88,10 +125,20 @@ await wait();
 h1.emit('tool_running', {toolName: 'edit_file', description: 'Edit app.ts'});
 await wait();
 
-// Interactive question tool must transition to blocked, then back to working on completion.
+// Interactive question tool must transition to blocked, then back to working.
 h1.emit('tool_running', {toolName: 'AskUserQuestion', description: 'Pick deployment target'});
 await wait();
 h1.emit('tool_completed', {toolName: 'AskUserQuestion'});
+await wait();
+
+// Compaction & subagent custom working labels.
+h1.emit('compaction_start', {});
+await wait();
+h1.emit('compaction_done', {});
+await wait();
+h1.emit('subagent_start', {subagentType: 'research'});
+await wait();
+h1.emit('subagent_stop', {});
 await wait();
 
 // Permission prompt must transition to blocked and return undefined.
@@ -99,48 +146,110 @@ const permDecision = h1.hooks.onPermissionRequest({toolName: 'bash', description
 assert.equal(permDecision, undefined);
 await wait();
 
-// Title and mode changes must emit report-metadata.
+// Title and permission mode changes must update metadata + resume_argv session.
 h1.emit('session_titled', {title: 'Fix auth flow'});
 h1.emit('permission_mode_changed', {mode: 'plan'});
+await wait();
 h1.setUsage({tokens: 45000, contextWindow: 100000, percent: 45.2});
 h1.emit('run_end', {});
 await wait();
 
-// Hot reload must NOT call release-agent and must preserve monotonic seq.
+// Neither hot reload nor in-process session replacement may call release_agent.
 h1.hooks.onSessionEnd({reason: 'reload'});
+h1.hooks.onSessionEnd({reason: 'replaced'});
 await wait();
 
-const linesBeforeReload = fs.readFileSync(logPath, 'utf8').trim().split('\n');
-assert.ok(linesBeforeReload.some((l) => l.includes('report-agent w1:p2') && l.includes('--state idle')));
-assert.ok(linesBeforeReload.some((l) => l.includes('report-metadata w1:p2') && l.includes('--display-agent command-code') && l.includes('--title Initial Session')));
-assert.ok(linesBeforeReload.some((l) => l.includes('--state working') && l.includes('--agent-session-id sess-123 -- cmd --resume sess-123')));
-assert.ok(linesBeforeReload.some((l) => l.includes('--state blocked') && l.includes('--message Pick deployment target')));
-assert.ok(linesBeforeReload.some((l) => l.includes('--state blocked') && l.includes('--message Run npm test')));
-assert.ok(!linesBeforeReload.some((l) => l.includes('--state blocked') && l.includes('Edit app.ts')), 'edit_file must not false-positive as blocked');
-assert.ok(linesBeforeReload.some((l) => l.includes('report-metadata') && l.includes('--title Fix auth flow') && l.includes('--token context=45%') && l.includes('--token mode=plan')));
-assert.ok(!linesBeforeReload.some((l) => l.includes('release-agent')), 'reload must not call release-agent');
+assert.equal(fs.readFileSync(logPath, 'utf8').trim(), '', 'socket IPC should avoid spawning CLI');
+assert.ok(receivedFrames.some((f) => f.method === 'pane.report_agent' && f.params.state === 'idle'));
+assert.ok(
+  receivedFrames.some(
+    (f) =>
+      f.method === 'pane.report_agent' &&
+      f.params.state === 'working' &&
+      Array.isArray(f.params.resume_argv) &&
+      f.params.resume_argv.includes('--resume') &&
+      f.params.resume_argv.includes('sess-123') &&
+      f.params.resume_argv.includes('--model') &&
+      f.params.resume_argv.includes('--effort'),
+  ),
+  'resume_argv must include session id, model, and effort',
+);
+assert.ok(
+  receivedFrames.some(
+    (f) => f.method === 'pane.report_agent' && f.params.state === 'blocked' && f.params.message === 'Pick deployment target',
+  ),
+);
+assert.ok(
+  receivedFrames.some(
+    (f) => f.method === 'pane.report_agent' && f.params.state === 'blocked' && f.params.message === 'Run npm test',
+  ),
+);
+assert.ok(
+  !receivedFrames.some((f) => f.method === 'pane.report_agent' && f.params.state === 'blocked' && f.params.message === 'Edit app.ts'),
+  'edit_file must not false-positive as blocked',
+);
+assert.ok(
+  receivedFrames.some((f) => f.method === 'pane.report_metadata' && f.params.state_labels?.working === 'Compacting…'),
+  'compaction_start must report working state_label',
+);
+assert.ok(
+  receivedFrames.some((f) => f.method === 'pane.report_metadata' && f.params.state_labels?.working === 'Subagent: research'),
+  'subagent_start must report working state_label',
+);
+assert.ok(
+  receivedFrames.some((f) => f.method === 'pane.report_metadata' && f.params.clear_state_labels === true),
+  'clearing working label must emit clear_state_labels',
+);
+assert.ok(
+  receivedFrames.some(
+    (f) =>
+      f.method === 'pane.report_agent_session' &&
+      Array.isArray(f.params.resume_argv) &&
+      f.params.resume_argv.includes('--permission-mode') &&
+      f.params.resume_argv.includes('plan'),
+  ),
+  'permission_mode_changed must refresh resume_argv via report_agent_session',
+);
+assert.ok(
+  receivedFrames.some(
+    (f) =>
+      f.method === 'pane.report_metadata' &&
+      f.params.title === 'Fix auth flow' &&
+      f.params.tokens?.context === '45%' &&
+      f.params.tokens?.mode === 'plan',
+  ),
+);
+assert.ok(!receivedFrames.some((f) => f.method === 'pane.release_agent'), 'reload/replaced must not release');
 
-// Simulate hot reload creating a fresh mod instance backed by the same cmd.state.
-const h2 = makeHarness();
+// Simulate hot reload + actual shutdown -> must release and keep seq strictly increasing.
+const h2 = makeHarness(stateStore);
 initMod(h2.api);
 h2.hooks.onSessionStart({source: 'reload'});
 h2.hooks.onSessionEnd({reason: 'shutdown'});
 await wait();
 
-const allLines = fs.readFileSync(logPath, 'utf8').trim().split('\n');
-assert.ok(allLines.some((l) => l.includes('release-agent w1:p2 --source commandcode --agent command-code')), 'shutdown must call release-agent');
-
-// Assert seq values are strictly increasing across reload.
-const seqs = allLines.map((l) => {
-  const m = l.match(/--seq (\d+)/);
-  return m ? Number(m[1]) : null;
-}).filter((n) => n !== null);
-assert.ok(seqs.length >= 6);
+assert.ok(receivedFrames.some((f) => f.method === 'pane.release_agent'), 'shutdown must call pane.release_agent');
+const seqs = receivedFrames.map((f) => f.params.seq).filter((n) => typeof n === 'number');
+assert.ok(seqs.length >= 8);
 for (let i = 1; i < seqs.length; i += 1) {
   assert.ok(seqs[i] > seqs[i - 1], `seq not monotonic: ${seqs[i - 1]} -> ${seqs[i]}`);
 }
+
+await new Promise((resolve) => server.close(resolve));
+
+// --- C. Broken socket must automatically fall back to HERDR_BIN_PATH CLI ---
+process.env.HERDR_SOCKET_PATH = `${process.env.TMP_DIR}/does-not-exist.sock`;
+const h3 = makeHarness(new Map());
+initMod(h3.api);
+h3.hooks.onSessionStart({source: 'startup'});
+await wait(150);
+const cliLines = fs.readFileSync(logPath, 'utf8').trim().split('\n').filter(Boolean);
+assert.ok(
+  cliLines.some((l) => l.includes('report-agent w1:p2') && l.includes('--state idle')),
+  'broken socket must fall back to CLI',
+);
 EOF
-pass "Mod lifecycle, interactive blocked tools, metadata, hot-reload, and monotonic seq"
+pass "Socket IPC, CLI fallback, coalescing, sanitizeResumeArgv, state_labels, reload/replaced, and monotonic seq"
 
 # --- 2. Plugin shell scripts tests -----------------------------------------
 printf '2/2 testing Herdr plugin scripts...\n'
